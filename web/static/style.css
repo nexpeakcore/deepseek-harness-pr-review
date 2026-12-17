@@ -86,7 +86,7 @@ h2 { font-size: 16px; font-weight: 600; margin: 28px 0 10px; }
 .card-pr-item:hover { background: #f1f5f9; }
 .card-pr-num { font-weight: 700; color: var(--blue); text-decoration: none; flex-shrink: 0; }
 .card-pr-num:hover { text-decoration: underline; }
-.card-pr-title { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
+.card-pr-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--fg); }
 .card-pr-issues { font-size: 11px; font-weight: 600; color: var(--red); background: #fdecea; padding: 1px 6px; border-radius: 999px; flex-shrink: 0; white-space: nowrap; }
 .card-empty { font-size: 12px; color: var(--muted); font-style: italic; margin: 4px 0 0; }
 
@@ -188,4 +188,218 @@ tr.failed td { background: #fdecea; }
   background: #1a2733; color: #dbeafe; padding: 14px 16px; border-radius: var(--radius);
   font-family: var(--mono); font-size: 12px; line-height: 1.5;
   max-height: 400px; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+}
+
+/* ---------- GitHub Actions-style review timing ---------- */
+.duration, .live-timer {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.has-spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+@keyframes gh-spin {
+  to { transform: rotate(360deg); }
+}
+.gh-spinner {
+  width: 11px;
+  height: 11px;
+  border: 2px solid rgba(185, 119, 14, 0.28);
+  border-top-color: var(--orange);
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+  animation: gh-spin 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gh-spinner { animation: none; }
+}
+
+.card-pr-time {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.duration-cell {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.duration-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--fg);
+}
+.duration-main.is-running { color: var(--orange); }
+.duration-main.is-failed { color: var(--red); }
+.duration-sub {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 1px;
+}
+
+/* PR detail: GitHub Actions-style run header + step list */
+.gh-run-card {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 16px 0 20px;
+  overflow: hidden;
+}
+.gh-run-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--border);
+}
+.gh-run-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  flex-wrap: wrap;
+}
+.gh-run-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: var(--muted);
+  flex-wrap: wrap;
+}
+.gh-run-total {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  background: #eef1f4;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+.gh-run-total.is-running {
+  background: #fdf6e3;
+  color: var(--orange);
+}
+.gh-steps {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+}
+.gh-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 16px;
+  font-size: 13px;
+}
+.gh-step + .gh-step { border-top: 1px solid #f1f5f9; }
+.gh-step-icon {
+  width: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 12px;
+}
+.gh-step-icon.st-done { color: var(--green); }
+.gh-step-icon.st-failed, .gh-step-icon.st-timeout, .gh-step-icon.st-stopped { color: var(--red); }
+.gh-step-icon.st-incomplete { color: var(--orange); }
+.gh-step-icon.st-skipped, .gh-step-icon.st-pending { color: #9ca3af; }
+.gh-step-name { font-weight: 600; color: var(--fg); flex-shrink: 0; }
+.gh-step-detail {
+  flex: 1;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gh-step-dur {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 56px;
+  text-align: right;
+}
+.gh-step.is-running .gh-step-dur { color: var(--orange); font-weight: 600; }
+
+/* PR detail: collapsible summary strip for completed/historical runs */
+.timing-summary {
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin: 12px 0 4px;
+}
+.timing-summary summary {
+  cursor: pointer;
+  padding: 9px 14px;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  list-style: none;
+}
+.timing-summary summary::-webkit-details-marker { display: none; }
+.timing-summary summary::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 11px;
+  transition: transform 150ms ease-out;
+}
+.timing-summary[open] summary::before { transform: rotate(90deg); }
+.timing-summary-phases {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.timing-summary-body {
+  border-top: 1px solid var(--border);
+  padding: 4px 0 10px;
+}
+.timing-history-wrap {
+  padding: 10px 16px 4px;
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+}
+.timing-history-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.timing-history {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.timing-history th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 4px 8px 4px 0;
+  font-size: 11px;
+}
+.timing-history td {
+  padding: 4px 8px 4px 0;
+  border-top: 1px solid #f1f5f9;
+  font-variant-numeric: tabular-nums;
 }

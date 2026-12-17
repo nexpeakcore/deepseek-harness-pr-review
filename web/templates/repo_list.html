@@ -36,14 +36,16 @@
             <span class="card-pr-title" title="{{ p.title }}">{{ p.title or 'Untitled PR' }}</span>
             {% if p.draft %}<span class="tag draft">DRAFT</span>{% endif %}
             {% if p.status == 'reviewing' %}
-              <span class="verdict v-partial">Reviewing…</span>
+              <span class="verdict v-partial has-spinner" title="{{ p.timing_tooltip }}">
+                <span class="gh-spinner" aria-hidden="true"></span>Reviewing{% if p.effective_started_ts %} · <span class="live-timer" data-live-since="{{ p.effective_started_ts }}">{{ p.elapsed_label or '0s' }}</span>{% else %}…{% endif %}
+              </span>
             {% elif p.status == 'reviewed' %}
-              <span class="verdict v-pass">Reviewed{% if p.rounds %} · {{ p.rounds }}r{% endif %}</span>
+              <span class="verdict v-pass" title="{{ p.timing_tooltip }}">Reviewed{% if p.rounds %} · {{ p.rounds }}r{% endif %}{% if p.duration_label %} · <span class="duration">{{ p.duration_label }}</span>{% endif %}</span>
               {% if p.issues is not none and p.issues > 0 %}
                 <span class="card-pr-issues" title="{{ p.bugs }} bugs, {{ p.attention|default(0) }} to look at, {{ p.doc_errors }} doc errors">{{ p.issues }} issue{{ 's' if p.issues != 1 }}</span>
               {% endif %}
             {% elif p.status == 'failed' %}
-              <span class="verdict v-fail">Failed</span>
+              <span class="verdict v-fail" title="{{ p.timing_tooltip }}">Failed{% if p.duration_label %} · <span class="duration">{{ p.duration_label }}</span>{% endif %}</span>
             {% endif %}
           </li>
           {% endfor %}

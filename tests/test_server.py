@@ -375,6 +375,32 @@ def test_review_log_api(tmp_path, monkeypatch):
     data = r.json()
     assert data["log"] == "line2\nline3"
     assert data["running"] is False
+    assert "timing" not in data
+
+
+def test_review_log_api_returns_live_phase_timing(tmp_path, monkeypatch):
+    from src import review_timing
+
+    monkeypatch.setenv("DSH_SESSION_ROOT", str(tmp_path / "sessions"))
+    session_dir = tmp_path / "sessions" / "sample-org" / "sample-app" / "pr-78"
+    session_dir.mkdir(parents=True)
+    t = review_timing.RunTimer(session_dir, round_num=2)
+    t.start()
+    t._enter_phase("claims")
+    (session_dir / "review.lock").write_text(json.dumps({
+        "pid": os.getpid(),
+        "started_at": t.current["started_at"],
+        "started_ts": t.current["started_ts"],
+    }))
+
+    client = TestClient(app)
+    r = client.get("/api/repos/sample-org/sample-app/pr/78/review/log?lines=50")
+    assert r.status_code == 200
+    data = r.json()
+    assert data["running"] is True
+    assert data["timing"]["current_phase"] == "claims"
+    assert data["timing"]["started_ts"] == t.current["started_ts"]
+    assert len(data["timing"]["phases"]) == 5
 
 
 def test_review_log_api_missing(tmp_path, monkeypatch):
@@ -923,5 +949,112 @@ def test_list_processes_api(tmp_path, monkeypatch):
     resp = client.get("/api/processes")
     assert resp.status_code == 200
     assert resp.json()["processes"] == procs
+
+
+def _seed_timed_pr(root, owner, repo, pr_num, *, duration_verify=190, rounds=2):
+    from src import review_timing
+
+    d = root / owner / repo / f"pr-{pr_num}"
+    d.mkdir(parents=True, exist_ok=True)
+    snap = {"pr": pr_num, "title": f"Feature #{pr_num}", "author": "dev",
+            "base": "main", "head": "feat", "head_sha": "abc1234def",
+            "files": [], "commits": [], "threads": []}
+    findings = {"claims": [], "docs": [], "impact": [], "threads": [],
+                "unresolved_questions": []}
+    (d / "snapshot.json").write_text(json.dumps(snap))
+    (d / "findings.json").write_text(json.dumps(findings))
+    (d / "rounds.txt").write_text(str(rounds))
+
+    wall = [1_765_600_000.0]
+    mono = [10.0]
+    for r in range(1, rounds + 1):
+        t = review_timing.RunTimer(
+            d, round_num=r, now=lambda: wall[0], mono=lambda: mono[0])
+        t.start()
+        t.set_head_sha("abc1234def")
+        with t.phase("snapshot") as p:
+            wall[0] += 4
+            mono[0] += 4
+            p.detail = "8 files, 2 commits"
+        with t.phase("claims"):
+            wall[0] += 10
+            mono[0] += 10
+        with t.phase("workspace"):
+            wall[0] += 0
+            mono[0] += 0
+        with t.phase("verify"):
+            wall[0] += duration_verify
+            mono[0] += duration_verify
+        with t.phase("report"):
+            wall[0] += 0
+            mono[0] += 0
+        t.finish("completed")
+    return d
+
+
+def test_dashboard_pages_render_github_actions_timing(tmp_path, monkeypatch):
+    from src import review_timing
+    from web import server
+
+    root = tmp_path / "sessions"
+    monkeypatch.setenv("DSH_SESSION_ROOT", str(root))
+    server._open_prs_cache.clear()
+
+    # PR 10: completed (4 + 10 + 190 = 204s = 3m 24s)
+    _seed_timed_pr(root, "acme", "app", 10, duration_verify=190, rounds=2)
+
+    # PR 11: actively reviewing
+    d11 = root / "acme" / "app" / "pr-11"
+    d11.mkdir(parents=True)
+    t11 = review_timing.RunTimer(d11, round_num=1)
+    t11.start()
+    t11._enter_phase("verify")
+    (d11 / "review.lock").write_text(json.dumps({
+        "pid": os.getpid(),
+        "started_at": t11.current["started_at"],
+        "started_ts": t11.current["started_ts"],
+    }))
+
+    monkeypatch.setattr("src.gh.run_gh", lambda args, **kw: (
+        [
+            {"number": 10, "title": "Feature #10", "draft": False},
+            {"number": 11, "title": "Active #11", "draft": False},
+        ] if "pulls?state=open" in args[1] else {
+            "number": 11, "title": "Active #11", "user": {"login": "dev"},
+            "base": {"ref": "main"}, "head": {"ref": "wip"},
+        }
+    ))
+
+    client = TestClient(app)
+
+    # 1. Home page cards
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "3m 24s" in home.text
+    assert f'data-live-since="{t11.current["started_ts"]}"' in home.text
+    assert "gh-spinner" in home.text
+
+    # 2. Repo page table
+    repo = client.get("/repos/acme/app")
+    assert repo.status_code == 200
+    assert "<th>Duration</th>" in repo.text
+    assert "3m 24s" in repo.text
+    assert f'data-live-since="{t11.current["started_ts"]}"' in repo.text
+
+    # 3. PR detail (completed): collapsible timing summary + phase breakdown + round history
+    pr_done = client.get("/repos/acme/app/pr/10")
+    assert pr_done.status_code == 200
+    assert "3m 24s" in pr_done.text
+    assert "timing-summary" in pr_done.text
+    assert "Snapshot" in pr_done.text
+    assert "Verify" in pr_done.text
+    assert "Run history" in pr_done.text
+
+    # 4. PR detail (reviewing): live GitHub Actions step list
+    pr_live = client.get("/repos/acme/app/pr/11")
+    assert pr_live.status_code == 200
+    assert "Reviewing…" in pr_live.text
+    assert "gh-steps" in pr_live.text
+    assert f'data-live-since="{t11.current["started_ts"]}"' in pr_live.text
 
 

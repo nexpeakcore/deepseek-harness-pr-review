@@ -13,7 +13,7 @@ from pathlib import Path
 from src.config import PROVIDERS, load_config
 from src.gh import gh_available, run_gh
 from src.claims import all_inferred
-from src import checkpoint, retry_state
+from src import checkpoint, retry_state, review_timing
 from src.review_budget import ReviewIncomplete
 from src.review_proc import (EXIT_INCOMPLETE, format_elapsed,
                              list_running_processes, review_lock_alive,
@@ -186,7 +186,8 @@ def _post_inline_review(owner: str, repo: str, num: int, snapshot: dict,
 
 def _post_round_ping(owner: str, repo: str, num: int, snapshot: dict,
                      findings: dict, session_dir: Path,
-                     claims: list[dict] | None = None) -> None:
+                     claims: list[dict] | None = None,
+                     duration_s: int | None = None) -> None:
     """Post the short per-round comment. Never fails the review.
 
     The full report comment is edited in place and GitHub notifies nobody about
@@ -200,7 +201,8 @@ def _post_round_ping(owner: str, repo: str, num: int, snapshot: dict,
                   build_ping(snapshot, findings,
                              rounds=_read_rounds(session_dir),
                              report_url=(report or {}).get("html_url"),
-                             claims=claims))
+                             claims=claims,
+                             duration_s=duration_s))
         print("Posted round ping.")
     except (RuntimeError, OSError) as e:
         print(f"warning: could not post round ping: {e}", file=sys.stderr)
@@ -304,9 +306,12 @@ def _acquire_review_lock(session_dir: Path) -> bool:
             except OSError:
                 return False
             continue
+        now_ts = _time.time()
         with _os.fdopen(fd, "w") as f:
             json.dump({"pid": _os.getpid(),
-                       "started_at": _time.strftime("%Y-%m-%dT%H:%M:%S")}, f)
+                       "started_at": _time.strftime("%Y-%m-%dT%H:%M:%S",
+                                                    _time.localtime(now_ts)),
+                       "started_ts": int(now_ts)}, f)
         return True
     return False
 
@@ -594,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
     # một PR (workspace dùng chung, comment idempotent). Fixtures mode không
     # chạy verify nên không cần lock.
     locked = False
+    timer: review_timing.RunTimer | None = None
     if args.fixtures is None:
         if not _acquire_review_lock(session_dir):
             print("review already running for this PR "
@@ -601,6 +607,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         locked = True
         _setup_signal_handler()
+        will_verify = args.force or not (session_dir / "findings.json").exists()
+        projected_round = ((_read_rounds(session_dir) or 0) + 1
+                           if will_verify else _read_rounds(session_dir))
+        timer = review_timing.RunTimer(
+            session_dir, round_num=projected_round, resume=args.resume)
+        timer.start()
 
     try:
         if args.fixtures is not None:
@@ -623,8 +635,17 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint.clear(session_dir)
             snapshot = _load_or_skip("snapshot.json", session_dir, fresh)
             if snapshot is None:
-                _phase(1, "snapshot", f"{owner}/{repo}#{num}")
-                snapshot = build_snapshot(owner, repo, int(num), session_dir)
+                with timer.phase("snapshot") as p:
+                    _phase(1, "snapshot", f"{owner}/{repo}#{num}")
+                    snapshot = build_snapshot(owner, repo, int(num), session_dir)
+                    p.detail = (f"{len(snapshot['files'])} files, "
+                                f"{len(snapshot['commits'])} commits")
+            else:
+                timer.mark_skipped(
+                    "snapshot",
+                    detail=f"{len(snapshot['files'])} files, "
+                           f"{len(snapshot['commits'])} commits (cached)")
+            timer.set_head_sha(snapshot.get("head_sha", ""))
             _phase(1, "snapshot", f"{len(snapshot['files'])} files, "
                                   f"{len(snapshot['commits'])} commits")
             # Only when verify is going to run: re-posting a cached review is
@@ -635,40 +656,48 @@ def main(argv: list[str] | None = None) -> int:
 
             claims = _load_or_skip("claims.json", session_dir, fresh)
             if claims is None:
-                _phase(2, "claims", "reading the PR description")
-                claims = extract_claims(snapshot, cfg.phase_cfg(), session_dir)
-            source = "inferred from code" if all_inferred(claims) else "from description"
+                with timer.phase("claims") as p:
+                    _phase(2, "claims", "reading the PR description")
+                    claims = extract_claims(snapshot, cfg.phase_cfg(), session_dir)
+                    source = "inferred from code" if all_inferred(claims) else "from description"
+                    p.detail = f"{len(claims)} claims {source}"
+            else:
+                source = "inferred from code" if all_inferred(claims) else "from description"
+                timer.mark_skipped("claims", detail=f"{len(claims)} claims {source} (cached)")
             _phase(2, "claims", f"{len(claims)} claims {source}")
 
             findings = _load_or_skip("findings.json", session_dir, args.force)
             if findings is None:
                 workspace = session_dir / "workspace"
-                _phase(3, "workspace", "cloning + checking out the PR head")
-                from src.verify import StaleSnapshotError
+                with timer.phase("workspace"):
+                    _phase(3, "workspace", "cloning + checking out the PR head")
+                    from src.verify import StaleSnapshotError
 
-                try:
-                    setup_workspace(owner, repo, int(num), workspace,
-                                    head_sha=snapshot.get("head_sha"))
-                except StaleSnapshotError:
-                    # The snapshot names a commit a force-push removed. Drop it
-                    # and the claims read from it, so the next run — the same
-                    # command again, or the poller's — starts from the PR as it
-                    # is now instead of from the missing commit.
-                    for name in ("snapshot.json", "claims.json"):
-                        (session_dir / name).unlink(missing_ok=True)
-                    raise
-                _phase(4, "verify", "starting agents")
+                    try:
+                        setup_workspace(owner, repo, int(num), workspace,
+                                        head_sha=snapshot.get("head_sha"))
+                    except StaleSnapshotError:
+                        # The snapshot names a commit a force-push removed. Drop it
+                        # and the claims read from it, so the next run — the same
+                        # command again, or the poller's — starts from the PR as it
+                        # is now instead of from the missing commit.
+                        for name in ("snapshot.json", "claims.json"):
+                            (session_dir / name).unlink(missing_ok=True)
+                        raise
                 head = snapshot.get("head_sha", "")
                 spent = retry_state.incomplete_count(session_dir, head)
                 try:
-                    # The last allowed attempt ships what it has, gaps and
-                    # all: a review that defers forever is no review.
-                    findings = run_verify(
-                        cfg.phase_cfg(), workspace, session_dir, snapshot,
-                        claims,
-                        may_defer=spent + 1 < retry_state.MAX_INCOMPLETE_ATTEMPTS)
+                    with timer.phase("verify"):
+                        _phase(4, "verify", "starting agents")
+                        # The last allowed attempt ships what it has, gaps and
+                        # all: a review that defers forever is no review.
+                        findings = run_verify(
+                            cfg.phase_cfg(), workspace, session_dir, snapshot,
+                            claims,
+                            may_defer=spent + 1 < retry_state.MAX_INCOMPLETE_ATTEMPTS)
                 except ReviewIncomplete as e:
                     retry_state.record_incomplete(session_dir, head)
+                    timer.finish("incomplete")
                     print(f"[harness] {e}. Finished agents are saved; the next "
                           f"pass resumes (attempt {spent + 1} of "
                           f"{retry_state.MAX_INCOMPLETE_ATTEMPTS}).", flush=True)
@@ -678,39 +707,58 @@ def main(argv: list[str] | None = None) -> int:
                 _bump_rounds(session_dir)
                 checkpoint.clear(session_dir)
                 retry_state.clear(session_dir)
+            else:
+                timer.mark_skipped("workspace", detail="cached")
+                timer.mark_skipped("verify", detail="cached")
 
-        _phase(5, "report", f"{len(findings.get('claims', []))} claims, "
-                            f"{len(findings.get('docs', []))} docs, "
-                            f"{len(findings.get('impact', []))} impact")
-        answers = _load_or_skip("answers.json", session_dir, args.force)
-        if answers is None:
-            answers = run_gate(findings, session_dir,
-                               interactive=not args.skip_human)
-
-        snapshot = json.loads((session_dir / "snapshot.json").read_text())
-        claims = json.loads((session_dir / "claims.json").read_text())
-        report = build_report(snapshot, claims, findings, answers, session_dir)
-        print(f"Report: {session_dir / 'report.md'}")
-
-        if args.dry_run or args.fixtures is not None or args.no_post:
-            return 0
-        body = build_comment(snapshot, claims, findings, answers,
-                             report_content=report,
-                             rounds=_read_rounds(session_dir))
-        if post_comment(owner, repo, int(num), body):
-            print("Posted comment to PR.")
+        report_detail = (f"{len(findings.get('claims', []))} claims, "
+                         f"{len(findings.get('docs', []))} docs, "
+                         f"{len(findings.get('impact', []))} impact")
+        _phase(5, "report", report_detail)
+        if timer is not None:
+            report_ctx = timer.phase("report", detail=report_detail)
         else:
-            print("Comment exists — updated with full report.")
-        _post_inline_review(owner, repo, int(num), snapshot, findings)
-        if not args.no_ping:
-            _post_round_ping(owner, repo, int(num), snapshot, findings,
-                             session_dir, claims)
+            from contextlib import nullcontext
+            report_ctx = nullcontext()
+
+        with report_ctx:
+            answers = _load_or_skip("answers.json", session_dir, args.force)
+            if answers is None:
+                answers = run_gate(findings, session_dir,
+                                   interactive=not args.skip_human)
+
+            snapshot = json.loads((session_dir / "snapshot.json").read_text())
+            claims = json.loads((session_dir / "claims.json").read_text())
+            report = build_report(snapshot, claims, findings, answers, session_dir)
+            print(f"Report: {session_dir / 'report.md'}")
+
+            if not (args.dry_run or args.fixtures is not None or args.no_post):
+                duration_s = timer.elapsed_seconds() if timer is not None else None
+                body = build_comment(snapshot, claims, findings, answers,
+                                     report_content=report,
+                                     rounds=_read_rounds(session_dir),
+                                     duration_s=duration_s)
+                if post_comment(owner, repo, int(num), body):
+                    print("Posted comment to PR.")
+                else:
+                    print("Comment exists — updated with full report.")
+                _post_inline_review(owner, repo, int(num), snapshot, findings)
+                if not args.no_ping:
+                    _post_round_ping(owner, repo, int(num), snapshot, findings,
+                                     session_dir, claims,
+                                     duration_s=duration_s)
+        if timer is not None:
+            timer.finish("completed")
         return 0
     except (RuntimeError, ValueError, OSError) as e:
+        if timer is not None:
+            timer.finish("failed")
         print(f"Error: {e}", file=sys.stderr)
         _write_failed_report(session_dir, e)
         return 1
     finally:
+        if timer is not None:
+            timer.finish("stopped")
         if locked:
             _release_review_lock(session_dir)
 

@@ -35,7 +35,7 @@ reviewed automatically. Click <b>Review now</b> to run the first one.</p>{% endi
 <h2>Pull requests</h2>
 <table class="table">
   <thead><tr><th>#</th><th>Title</th><th>Draft</th><th>Review status</th>
-    <th>Bugs</th><th>Doc errors</th><th>Actions</th></tr></thead>
+    <th>Duration</th><th>Bugs</th><th>Doc errors</th><th>Actions</th></tr></thead>
   <tbody>
   {% for p in pr_rows %}
     <tr>
@@ -46,13 +46,42 @@ reviewed automatically. Click <b>Review now</b> to run the first one.</p>{% endi
         {% if p.status == 'reviewed' %}
           <span class="verdict v-pass">Reviewed · {{ p.rounds }} round{{ 's' if p.rounds != 1 }}</span>
         {% elif p.status == 'reviewing' %}
-          <span class="verdict v-partial">Reviewing…{% if p.pid %} (PID {{ p.pid }}{% if p.started_at %}, started {{ p.started_at }}{% endif %}){% endif %}</span>
+          <span class="verdict v-partial has-spinner" title="{% if p.pid %}PID {{ p.pid }}{% if p.started_at %} · started {{ p.started_at }}{% endif %}{% endif %}">
+            <span class="gh-spinner" aria-hidden="true"></span>Reviewing…{% if p.current_phase %} · {{ p.current_phase }}{% endif %}
+          </span>
         {% elif p.status == 'failed' %}
           <span class="verdict v-fail">Failed · interrupted</span>
         {% else %}
           <span class="verdict v-unlisted">Not reviewed</span>
         {% endif %}
         {% if p.unavailable %}<span class="tag fail">open PRs unavailable</span>{% endif %}
+      </td>
+      <td class="duration-cell" title="{{ p.timing_tooltip }}">
+        {% if p.status == 'reviewing' %}
+          <div class="duration-main is-running">
+            {% if p.effective_started_ts %}
+              <span class="live-timer" data-live-since="{{ p.effective_started_ts }}">{{ p.elapsed_label or '0s' }}</span>
+            {% else %}—{% endif %}
+          </div>
+          {% if p.started_hhmm or p.attempts|default(1) > 1 %}
+          <div class="duration-sub">
+            {% if p.started_hhmm %}started {{ p.started_hhmm }}{% endif %}{% if p.attempts|default(1) > 1 %} · pass {{ p.attempts }}{% endif %}
+          </div>
+          {% endif %}
+        {% elif p.status == 'reviewed' and p.duration_label %}
+          <div class="duration-main">
+            <span class="duration">{{ p.duration_label }}</span>
+            {% if p.attempts|default(1) > 1 %}<span class="muted">({{ p.attempts }} passes)</span>{% endif %}
+          </div>
+          {% if p.finished_rel %}<div class="duration-sub">{{ p.finished_rel }}</div>{% endif %}
+        {% elif p.status == 'failed' and p.duration_label %}
+          <div class="duration-main is-failed">
+            <span class="duration">{{ p.duration_label }}</span>
+          </div>
+          {% if p.finished_rel %}<div class="duration-sub">{{ p.timing_status or 'failed' }} · {{ p.finished_rel }}</div>{% endif %}
+        {% else %}
+          <span class="muted">—</span>
+        {% endif %}
       </td>
       {% if p.status == 'reviewed' %}
         <td>{{ p.bugs }}</td><td>{{ p.doc_errors }}</td>

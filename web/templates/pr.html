@@ -3,20 +3,131 @@
 <a class="crumb" href="/repos/{{ repo_owner }}/{{ repo_name }}">← {{ repo_owner }}/{{ repo_name }}</a>
 {% endblock %}
 {% block content %}
+{% macro step_icon(status) -%}
+  {%- if status == 'done' or status == 'completed' -%}
+    <span class="gh-step-icon st-done" aria-label="done">✓</span>
+  {%- elif status == 'running' -%}
+    <span class="gh-step-icon" aria-label="running"><span class="gh-spinner"></span></span>
+  {%- elif status in ('failed', 'timeout', 'stopped') -%}
+    <span class="gh-step-icon st-{{ status }}" aria-label="{{ status }}">✕</span>
+  {%- elif status == 'incomplete' -%}
+    <span class="gh-step-icon st-incomplete" aria-label="incomplete">⏸</span>
+  {%- elif status == 'skipped' -%}
+    <span class="gh-step-icon st-skipped" aria-label="skipped">⊘</span>
+  {%- else -%}
+    <span class="gh-step-icon st-pending" aria-label="pending">○</span>
+  {%- endif -%}
+{%- endmacro %}
+
+{% macro render_timing_details(run, history) %}
+<details class="timing-summary">
+  <summary title="{{ run.tooltip }}">
+    {{ step_icon(run.status) }}
+    <strong>{% if run.round %}Round {{ run.round }}{% else %}Review run{% endif %}</strong>
+    <span>·</span>
+    <span>Total <strong class="duration">{{ run.duration_label or '—' }}</strong></span>
+    {% if run.attempts > 1 %}<span class="muted">({{ run.attempts }} passes)</span>{% endif %}
+    {% if run.finished_rel %}<span class="muted">· {{ run.finished_rel }}</span>{% endif %}
+    {% if run.phases_summary %}
+    <span class="timing-summary-phases">({{ run.phases_summary }})</span>
+    {% endif %}
+  </summary>
+  <div class="timing-summary-body">
+    {% if run.phases %}
+    <ol class="gh-steps">
+      {% for ph in run.phases %}
+      <li class="gh-step">
+        {{ step_icon(ph.status) }}
+        <span class="gh-step-name">{{ loop.index }}. {{ ph.label }}</span>
+        <span class="gh-step-detail" title="{{ ph.detail }}">{{ ph.detail or ('skipped' if ph.status == 'skipped' else '') }}</span>
+        <span class="gh-step-dur">{{ ph.duration_label or '—' }}</span>
+      </li>
+      {% endfor %}
+    </ol>
+    {% endif %}
+    {% if history and history|length > 0 %}
+    <div class="timing-history-wrap">
+      <div class="timing-history-title">Run history</div>
+      <table class="timing-history">
+        <thead><tr><th>Round</th><th>Status</th><th>Commit</th><th>Duration</th><th>Finished</th></tr></thead>
+        <tbody>
+          {% for h in history %}
+          <tr>
+            <td>{% if h.round %}#{{ h.round }}{% else %}—{% endif %}{% if h.attempts > 1 %} <span class="muted">({{ h.attempts }}p)</span>{% endif %}</td>
+            <td>{{ step_icon(h.status) }} {{ h.status }}</td>
+            <td class="muted">{% if h.head_sha %}<code>{{ h.head_sha }}</code>{% else %}—{% endif %}</td>
+            <td><strong>{{ h.duration_label or '—' }}</strong></td>
+            <td class="muted" title="{{ h.finished_display }}">{{ h.finished_rel or h.finished_display or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</details>
+{% endmacro %}
+
+{% macro render_live_run_card(heading, pr_num, review_pid, active) %}
+<div class="gh-run-card" id="live-run-card">
+  <div class="gh-run-header">
+    <div>
+      <div class="gh-run-title">
+        <span class="gh-spinner" aria-hidden="true"></span>
+        <span>{{ heading }}</span>
+        {% if active and active.round %}<span class="muted">· Round {{ active.round }}</span>{% endif %}
+        {% if active and active.head_sha %}<span class="muted">· <code>{{ active.head_sha }}</code></span>{% endif %}
+      </div>
+      <div class="gh-run-meta">
+        {% if review_pid %}<span>PID {{ review_pid }}</span>{% endif %}
+        {% if active and active.started_display %}<span>Started {{ active.started_display }}</span>{% endif %}
+        {% if active and active.attempts > 1 %}<span>Pass {{ active.attempts }}</span>{% endif %}
+      </div>
+    </div>
+    <div style="display:flex;align-items:center;gap:10px;">
+      {% if active and active.effective_started_ts %}
+      <span class="gh-run-total is-running">Total: <span class="live-timer" data-live-since="{{ active.effective_started_ts }}">{{ active.elapsed_label or '0s' }}</span></span>
+      {% endif %}
+      <button class="tab-btn danger" id="stop-review-btn"
+              onclick="stopReview({{ pr_num }}, this)">Stop review</button>
+    </div>
+  </div>
+  <ol class="gh-steps" id="live-steps">
+    {% if active and active.phases %}
+      {% for ph in active.phases %}
+      <li class="gh-step {% if ph.status == 'running' %}is-running{% endif %}">
+        {{ step_icon(ph.status) }}
+        <span class="gh-step-name">{{ loop.index }}. {{ ph.label }}</span>
+        <span class="gh-step-detail" title="{{ ph.detail }}">{{ ph.detail or ('skipped' if ph.status == 'skipped' else '') }}</span>
+        <span class="gh-step-dur">
+          {% if ph.status == 'running' and ph.started_ts %}
+            <span class="live-timer" data-live-since="{{ ph.started_ts }}">0s</span>
+          {% else %}
+            {{ ph.duration_label or '—' }}
+          {% endif %}
+        </span>
+      </li>
+      {% endfor %}
+    {% else %}
+      <li class="gh-step is-running">
+        <span class="gh-step-icon"><span class="gh-spinner"></span></span>
+        <span class="gh-step-name">Running review pipeline</span>
+        <span class="gh-step-detail">Waiting for phase update…</span>
+        <span class="gh-step-dur">—</span>
+      </li>
+    {% endif %}
+  </ol>
+  <div id="stop-msg" class="review-msg" style="padding:0 16px 10px;"></div>
+</div>
+{% endmacro %}
+
 {% if not_reviewed %}
 <h1>PR #{{ pr_info.pr }} — {{ pr_info.title }}
   <a class="gh-link" target="_blank" rel="noopener"
      href="https://github.com/{{ repo_owner }}/{{ repo_name }}/pull/{{ pr_info.pr }}">Open on GitHub ↗</a></h1>
 <p class="muted">{{ pr_info.author }} · {{ pr_info.base }} → {{ pr_info.head }}</p>
 {% if reviewing %}
-<div class="config-block">
-  <h2>Reviewing… <span class="muted">(PID {{ review_pid }})</span></h2>
-  <p class="muted">A review session is running for this PR. The log below
-  updates live; the page reloads automatically when the review finishes.</p>
-  <button class="tab-btn danger" id="stop-review-btn"
-          onclick="stopReview({{ pr_info.pr }}, this)">Stop review</button>
-  <div id="stop-msg" class="review-msg"></div>
-</div>
+{{ render_live_run_card("Reviewing…", pr_info.pr, review_pid, review_timing.active if review_timing else None) }}
 {% elif failed %}
 <div class="config-block">
   <h2><span class="verdict v-fail">Failed · interrupted</span></h2>
@@ -26,6 +137,9 @@
           onclick="triggerReview({{ pr_info.pr }}, this)">Review again</button>
   <div id="review-msg" class="review-msg"></div>
 </div>
+{% if review_timing and review_timing.latest %}
+{{ render_timing_details(review_timing.latest, review_timing.history) }}
+{% endif %}
 {% else %}
 <div class="config-block">
   <h2>Not reviewed yet</h2>
@@ -64,14 +178,9 @@
   · Docs = {{ d.wrong }} WRONG + {{ d.fabricated }} FABRICATED + {{ d.stale }} STALE
 </p>
 {% if reviewing %}
-<div class="config-block">
-  <h2>Re-reviewing… <span class="muted">(PID {{ review_pid }})</span></h2>
-  <p class="muted">A review session is running for this PR. The log below
-  updates live; the page reloads automatically when the review finishes.</p>
-  <button class="tab-btn danger" id="stop-review-btn"
-          onclick="stopReview({{ detail.pr.pr }}, this)">Stop review</button>
-  <div id="stop-msg" class="review-msg"></div>
-</div>
+{{ render_live_run_card("Re-reviewing…", detail.pr.pr, review_pid, review_timing.active if review_timing else None) }}
+{% elif review_timing and review_timing.completed %}
+{{ render_timing_details(review_timing.completed, review_timing.history) }}
 {% endif %}
 
 <div class="tabs">
@@ -282,18 +391,92 @@ async function stopReview(pr, btn) {
   const pr = {% if not_reviewed %}{{ pr_info.pr }}{% else %}{{ detail.pr.pr }}{% endif %};
   const pre = document.getElementById("review-log");
   const panel = document.getElementById("log-panel");
+  const stepsEl = document.getElementById("live-steps");
   let timer;
+  let wasRunning = {{ 'true' if reviewing else 'false' }};
+
+  function makeStepIcon(status) {
+    const icon = document.createElement("span");
+    icon.className = "gh-step-icon";
+    if (status === "running") {
+      const sp = document.createElement("span");
+      sp.className = "gh-spinner";
+      icon.appendChild(sp);
+    } else if (status === "done" || status === "completed") {
+      icon.classList.add("st-done");
+      icon.textContent = "✓";
+    } else if (status === "failed" || status === "timeout" || status === "stopped") {
+      icon.classList.add("st-" + status);
+      icon.textContent = "✕";
+    } else if (status === "incomplete") {
+      icon.classList.add("st-incomplete");
+      icon.textContent = "⏸";
+    } else if (status === "skipped") {
+      icon.classList.add("st-skipped");
+      icon.textContent = "⊘";
+    } else {
+      icon.classList.add("st-pending");
+      icon.textContent = "○";
+    }
+    return icon;
+  }
+
+  function renderLiveSteps(phases) {
+    if (!stepsEl || !Array.isArray(phases) || !phases.length) return;
+    stepsEl.textContent = "";
+    phases.forEach(function(ph, idx) {
+      const li = document.createElement("li");
+      li.className = "gh-step" + (ph.status === "running" ? " is-running" : "");
+      li.appendChild(makeStepIcon(ph.status));
+
+      const name = document.createElement("span");
+      name.className = "gh-step-name";
+      name.textContent = (idx + 1) + ". " + (ph.label || ph.name || "");
+      li.appendChild(name);
+
+      const detail = document.createElement("span");
+      detail.className = "gh-step-detail";
+      const detailText = ph.detail || (ph.status === "skipped" ? "skipped" : "");
+      detail.textContent = detailText;
+      if (detailText) detail.title = detailText;
+      li.appendChild(detail);
+
+      const dur = document.createElement("span");
+      dur.className = "gh-step-dur";
+      if (ph.status === "running" && ph.started_ts) {
+        const span = document.createElement("span");
+        span.className = "live-timer";
+        span.setAttribute("data-live-since", String(ph.started_ts));
+        span.textContent = "0s";
+        dur.appendChild(span);
+      } else {
+        dur.textContent = ph.duration_label || "—";
+      }
+      li.appendChild(dur);
+      stepsEl.appendChild(li);
+    });
+    if (window.tickTimers) window.tickTimers();
+  }
+
   async function refresh() {
     try {
       const r = await fetch(`/api/repos/{{ repo_owner }}/{{ repo_name }}/pr/${pr}/review/log?lines=200`);
       const data = await r.json();
       pre.textContent = data.log || "(no output yet)";
+      if (data.timing && data.timing.phases) {
+        renderLiveSteps(data.timing.phases);
+      }
       if (data.running) {
+        wasRunning = true;
         panel.style.display = "block";
         timer = setTimeout(refresh, 3000);
       } else {
         clearTimeout(timer);
-        panel.style.display = "none";
+        if (wasRunning) {
+          setTimeout(() => location.reload(), 1500);
+        } else {
+          panel.style.display = "none";
+        }
       }
     } catch (e) { timer = setTimeout(refresh, 3000); }
   }

@@ -289,6 +289,24 @@ def test_ping_singular_plural():
     assert "1 claim (" in ping
 
 
+def test_comment_and_ping_include_duration_when_given():
+    body = build_comment(_snap(), [], EMPTY, [], rounds=2,
+                         completed_at="2026-12-13 12:39 UTC", duration_s=204)
+    assert "took 3m 24s" in _completion_line_of(body)
+
+    ping = build_ping(_snap(), PING_FINDINGS, rounds=2,
+                      completed_at="2026-12-13 12:39 UTC", duration_s=204)
+    assert "took 3m 24s" in ping.splitlines()[0]
+
+    # Omitting duration_s keeps existing output unchanged.
+    body_no_dur = build_comment(_snap(), [], EMPTY, [], rounds=2,
+                                completed_at="2026-12-13 12:39 UTC")
+    assert "took " not in _completion_line_of(body_no_dur)
+    ping_no_dur = build_ping(_snap(), PING_FINDINGS, rounds=2,
+                             completed_at="2026-12-13 12:39 UTC")
+    assert "took " not in ping_no_dur.splitlines()[0]
+
+
 # --- code axis --------------------------------------------------------------
 
 CODE_FINDINGS = {
