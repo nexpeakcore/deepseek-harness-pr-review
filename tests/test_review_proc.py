@@ -333,3 +333,27 @@ def test_kill_tree_stops_real_grandchildren(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_stop_review_records_stopped_timing(tmp_path, monkeypatch):
+    import json
+    from src import review_timing
+    from src.review_proc import stop_review
+
+    sessions = tmp_path / "sessions"
+    session_dir = sessions / "acme" / "frontend" / "pr-42"
+    session_dir.mkdir(parents=True)
+    timer = review_timing.RunTimer(session_dir, round_num=1)
+    timer.start()
+    (session_dir / "review.lock").write_text(json.dumps({
+        "pid": 43210, "started_at": timer.current["started_at"],
+    }))
+    monkeypatch.setattr("src.review_proc.pid_alive", lambda pid: pid == 43210)
+    monkeypatch.setattr("src.review_proc.stop_process_by_pid", lambda pid: True)
+
+    res = stop_review(sessions, "acme", "frontend", 42)
+    assert res["ok"] is True
+    saved = review_timing.load(session_dir)
+    assert saved["current"]["status"] == "stopped"
+    assert saved["current"]["duration_s"] >= 0
+

@@ -17,7 +17,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from src import review_budget
+from src import review_budget, review_timing
 
 # Exit codes run.py never returns, so callers can tell these apart from a
 # review that ran and failed on its own terms.
@@ -277,6 +277,8 @@ def stop_review(session_root: Path, owner: str, repo: str, pr: int) -> dict:
         pass
 
     stop_process_by_pid(pid)
+    review_timing.record_interrupted(session_root / owner / repo / f"pr-{pr}",
+                                     status="stopped")
     try:
         if lock.exists():
             lock.unlink()
@@ -479,6 +481,7 @@ def run_review(owner: str, repo: str, n: int, *, session_root: Path,
         # The review and its descendants are gone. Its review.lock may be left
         # holding a dead PID, which _acquire_review_lock reclaims on the next
         # attempt — that is exactly the stale-lock path, not a leak.
+        review_timing.record_interrupted(log_path.parent, status="timeout")
         with open(log_path, "a") as logf:
             logf.write(f"\n[harness] review timed out after "
                        f"{timeout_seconds}s and was killed\n")

@@ -26,5 +26,31 @@
   <main class="container">
     {% block content %}{% endblock %}
   </main>
+  <script>
+  (function() {
+    function formatElapsed(sec) {
+      sec = Math.max(0, Math.floor(sec));
+      if (sec < 60) return sec + "s";
+      const m = Math.floor(sec / 60);
+      const s = sec % 60;
+      if (m < 60) return m + "m " + String(s).padStart(2, "0") + "s";
+      const h = Math.floor(m / 60);
+      const rm = m % 60;
+      return h + "h " + String(rm).padStart(2, "0") + "m";
+    }
+    window.formatElapsed = formatElapsed;
+    function tickTimers() {
+      const now = Date.now() / 1000;
+      document.querySelectorAll("[data-live-since]").forEach(function(el) {
+        const since = Number(el.getAttribute("data-live-since"));
+        if (!Number.isFinite(since) || since <= 0) return;
+        el.textContent = formatElapsed(now - since);
+      });
+    }
+    window.tickTimers = tickTimers;
+    tickTimers();
+    setInterval(tickTimers, 1000);
+  })();
+  </script>
 </body>
 </html>

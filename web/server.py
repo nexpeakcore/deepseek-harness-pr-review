@@ -324,6 +324,7 @@ def pr_page(request: Request, owner: str, repo: str, pr: int):
                 {"detail": None, "pr_info": pr_info, "not_reviewed": True,
                  "reviewing": True, "failed": False,
                  "review_pid": reviewing["pid"],
+                 "review_timing": metrics.pr_timing_view(session_dir, running_info=reviewing),
                  "repo_owner": owner, "repo_name": repo})
         # Session tồn tại nhưng chưa có findings và không có lock sống →
         # review bị gián đoạn. Cùng trạng thái repo list hiện "Failed ·
@@ -345,6 +346,7 @@ def pr_page(request: Request, owner: str, repo: str, pr: int):
             request, "pr.html",
             {"detail": None, "pr_info": pr_info, "not_reviewed": True,
              "reviewing": False, "failed": failed,
+             "review_timing": metrics.pr_timing_view(session_dir),
              "repo_owner": owner, "repo_name": repo})
     session_dir = _session_root() / owner / repo / f"pr-{pr}"
     reviewing = metrics.review_process_info(session_dir)
@@ -353,6 +355,7 @@ def pr_page(request: Request, owner: str, repo: str, pr: int):
         {"detail": detail, "pr_info": None, "not_reviewed": False,
          "reviewing": bool(reviewing),
          "review_pid": reviewing["pid"] if reviewing else None,
+         "review_timing": detail["timing"],
          "failed": False,
          "repo_owner": owner, "repo_name": repo})
 
@@ -506,7 +509,8 @@ def review_status_api(owner: str, repo: str, pr: int):
 
 @app.get("/api/repos/{owner}/{repo}/pr/{pr}/review/log")
 def review_log_api(owner: str, repo: str, pr: int, lines: int = 200):
-    path = _session_root() / owner / repo / f"pr-{pr}" / "review.log"
+    session_dir = _session_root() / owner / repo / f"pr-{pr}"
+    path = session_dir / "review.log"
     log_text = ""
     if path.exists():
         try:
@@ -514,8 +518,13 @@ def review_log_api(owner: str, repo: str, pr: int, lines: int = 200):
                                  .splitlines()[-max(1, min(lines, 2000)):])
         except OSError:
             log_text = ""
-    return {"log": log_text,
-            "running": review_status(_session_root(), owner, repo, pr)["running"]}
+    running_info = metrics.review_process_info(session_dir)
+    tv = metrics.pr_timing_view(session_dir, running_info=running_info)
+    payload = {"log": log_text, "running": bool(running_info)}
+    timing_entry = tv["active"] if running_info else tv["latest"]
+    if timing_entry is not None:
+        payload["timing"] = timing_entry
+    return payload
 
 
 @app.post("/api/repos/{owner}/{repo}/pr/{pr}/review")

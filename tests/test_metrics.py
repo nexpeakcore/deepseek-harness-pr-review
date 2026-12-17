@@ -282,3 +282,69 @@ def test_repo_open_summary_skips_merged_prs(tmp_path):
     assert summary["active_prs"][0]["pr"] == 11
     assert summary["active_prs"][0]["status"] == "reviewed"
 
+
+def test_open_prs_and_pr_detail_expose_timing(tmp_path):
+    from src import review_timing
+
+    root = tmp_path / "sessions"
+    # PR 11: completed with timing.json
+    _write_session(root, "o", "r", 11, snapshot=SNAPSHOT, findings=EMPTY_FINDINGS)
+    d11 = root / "o" / "r" / "pr-11"
+    wall = [1_765_600_000.0]
+    mono = [10.0]
+    t = review_timing.RunTimer(d11, round_num=2, now=lambda: wall[0], mono=lambda: mono[0])
+    t.start()
+    t.set_head_sha("abcdef123")
+    with t.phase("snapshot") as p:
+        wall[0] += 4
+        mono[0] += 4
+        p.detail = "5 files"
+    with t.phase("verify"):
+        wall[0] += 200
+        mono[0] += 200
+    t.finish("completed")
+
+    # PR 12: currently reviewing with live lock + running timing.json
+    d12 = root / "o" / "r" / "pr-12"
+    d12.mkdir(parents=True)
+    t12 = review_timing.RunTimer(d12, round_num=1, now=lambda: 1_765_600_000.0, mono=lambda: 10.0)
+    t12.start()
+    t12._enter_phase("verify")
+    (d12 / "review.lock").write_text(json.dumps({
+        "pid": os.getpid(),
+        "started_at": t12.current["started_at"],
+        "started_ts": t12.current["started_ts"],
+    }))
+
+    # PR 13: legacy reviewed session without timing.json
+    _write_session(root, "o", "r", 13, snapshot=SNAPSHOT, findings=EMPTY_FINDINGS)
+
+    fake_gh = lambda args, **kw: [
+        {"number": 11, "title": "Done PR", "draft": False},
+        {"number": 12, "title": "Running PR", "draft": False},
+        {"number": 13, "title": "Legacy PR", "draft": False},
+    ]
+    rows = {r["pr"]: r for r in metrics.open_prs(root, "o", "r", gh=fake_gh)}
+
+    assert rows[11]["duration_s"] == 204
+    assert rows[11]["duration_label"] == "3m 24s"
+    assert rows[11]["attempts"] == 1
+    assert rows[11]["timing_tooltip"]
+
+    assert rows[12]["status"] == "reviewing"
+    assert rows[12]["started_ts"] == 1_765_600_000
+    assert rows[12]["effective_started_ts"] == 1_765_600_000
+    assert rows[12]["current_phase"] == "verify"
+
+    assert rows[13]["duration_s"] is None
+    assert rows[13]["duration_label"] == ""
+
+    detail = metrics.pr_detail(root, "o", "r", 11)
+    assert detail["pr"]["duration_s"] == 204
+    assert detail["pr"]["duration_label"] == "3m 24s"
+    assert detail["timing"]["completed"]["duration_label"] == "3m 24s"
+    assert len(detail["timing"]["completed"]["phases"]) == 5
+    assert detail["timing"]["completed"]["phases"][0]["duration_label"] == "4s"
+    assert len(detail["timing"]["history"]) == 1
+
+

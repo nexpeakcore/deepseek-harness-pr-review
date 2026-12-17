@@ -122,3 +122,32 @@ def test_a_finished_review_clears_the_leftovers(pipeline):
     assert retry_state.incomplete_count(session, "h1") == 0
     assert retry_state.failure_count(session, "h1") == 0
     assert (session / "findings.json").exists()
+
+
+def test_pipeline_records_timing_for_completed_and_resumed_runs(pipeline):
+    from src import review_timing
+
+    session = pipeline["session"]
+    # Pass 1 hits soft deadline -> timing records incomplete
+    pipeline["outcome"] = ReviewIncomplete("soft deadline")
+    assert main(ARGS + ["--force"]) == EXIT_INCOMPLETE
+    t1 = review_timing.load(session)
+    assert t1 is not None
+    assert t1["current"]["status"] == "incomplete"
+    assert t1["current"]["attempts"] == 1
+    assert t1["last_completed"] is None
+
+    # Pass 2 resumes and completes -> timing records completed with 2 attempts
+    pipeline["outcome"] = FINDINGS
+    assert main(ARGS + ["--force", "--resume"]) == 0
+    t2 = review_timing.load(session)
+    assert t2["current"]["status"] == "completed"
+    assert t2["current"]["attempts"] == 2
+    assert t2["last_completed"]["status"] == "completed"
+    assert t2["last_completed"]["attempts"] == 2
+    by_name = {ph["name"]: ph for ph in t2["last_completed"]["phases"]}
+    assert by_name["snapshot"]["status"] == "skipped"
+    assert by_name["claims"]["status"] == "skipped"
+    assert by_name["verify"]["status"] == "done"
+    assert by_name["report"]["status"] == "done"
+

@@ -322,7 +322,8 @@ def _comment_section(title: str, icon: str, table: str, open: bool = False,
 
 
 def _completion_line(snapshot: dict, rounds: int | None,
-                     completed_at: str | None) -> str:
+                     completed_at: str | None,
+                     duration_s: int | None = None) -> str:
     """One line telling the reader this round finished, when, and on what commit.
 
     The comment is edited in place on every re-review so a PR only ever carries
@@ -330,6 +331,8 @@ def _completion_line(snapshot: dict, rounds: int | None,
     a reader has no way to tell a finished re-review from the previous round's
     text — and no way to tell whether it covered their latest push.
     """
+    from src.review_proc import format_elapsed
+
     when = completed_at or time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     parts = [f"**Review complete** · {when}"]
     if rounds:
@@ -337,6 +340,8 @@ def _completion_line(snapshot: dict, rounds: int | None,
     sha = (snapshot.get("head_sha") or "")[:7]
     if sha:
         parts.append(f"commit `{sha}`")
+    if duration_s is not None and duration_s >= 0:
+        parts.append(f"took {format_elapsed(duration_s)}")
     return (f"✅ {' · '.join(parts)} — this comment is updated in place on each "
             f"re-review, so check the timestamp instead of waiting for a "
             f"notification.")
@@ -345,7 +350,8 @@ def _completion_line(snapshot: dict, rounds: int | None,
 def build_comment(snapshot: dict, claims: list[dict], findings: dict,
                   answers: list[dict], report_content: str | None = None,
                   rounds: int | None = None,
-                  completed_at: str | None = None) -> str:
+                  completed_at: str | None = None,
+                  duration_s: int | None = None) -> str:
     """Build the English comment (single one, with marker).
 
     Colored, collapsible sections (GitHub allows inline styles; scripts are
@@ -460,7 +466,7 @@ def build_comment(snapshot: dict, claims: list[dict], findings: dict,
     )
     return (
         f"## Harness PR Review — Verdict: {summary}\n\n"
-        f"{_completion_line(snapshot, rounds, completed_at)}\n\n"
+        f"{_completion_line(snapshot, rounds, completed_at, duration_s=duration_s)}\n\n"
         f"{chr(10).join(sections)}\n\n{MARKER}"
     )
 
@@ -468,7 +474,8 @@ def build_comment(snapshot: dict, claims: list[dict], findings: dict,
 def build_ping(snapshot: dict, findings: dict, rounds: int | None = None,
                report_url: str | None = None,
                completed_at: str | None = None,
-               claims: list[dict] | None = None) -> str:
+               claims: list[dict] | None = None,
+               duration_s: int | None = None) -> str:
     """Short per-round comment carrying the headline numbers.
 
     Exists purely to raise a notification. The full report lives in one comment
@@ -477,6 +484,8 @@ def build_ping(snapshot: dict, findings: dict, rounds: int | None = None,
     happens to open the PR. Kept to two lines so a PR with many pushes reads as
     a round log rather than as spam.
     """
+    from src.review_proc import format_elapsed
+
     c = summary_counts(findings)
     when = completed_at or time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
     verdict = verdict_label(_overall_verdict(findings, claims), findings, claims)
@@ -488,7 +497,9 @@ def build_ping(snapshot: dict, findings: dict, rounds: int | None = None,
     head = f"round {rounds}" if rounds else "review"
     sha = (snapshot.get("head_sha") or "")[:7]
     where = f" · commit `{sha}`" if sha else ""
-    line1 = f"🔍 **Harness review — {head} done**{where} · {when}"
+    took = (f" · took {format_elapsed(duration_s)}"
+            if duration_s is not None and duration_s >= 0 else "")
+    line1 = f"🔍 **Harness review — {head} done**{where} · {when}{took}"
     line2 = (f"{verdict} · {code_review.code_verdict_label(findings)} · "
              f"**{c['bugs']}** bug{'' if c['bugs'] == 1 else 's'} · "
              f"**{c['attention']}** to look at · "
