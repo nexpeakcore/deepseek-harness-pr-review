@@ -227,8 +227,8 @@ it. Report every id exactly once.
 {security_block}{write_instruction}"""
 
 
-def normalize_issues(raw: list) -> list[dict]:
-    """Well-formed issues, numbered K1.. in order. Malformed ones are dropped.
+def normalize_issues(raw: list, *, patchless_files: set[str] | None = None) -> list[dict]:
+    """Well-formed issues on reviewable files, numbered K1.. in order.
 
     Shards number independently, so ids are assigned here, after the merge.
     """
@@ -254,9 +254,11 @@ def normalize_issues(raw: list) -> list[dict]:
         elif not isinstance(evidence, list):
             evidence = []
         category = str(item.get("category", "")).lower()
-        path = str(item["file"])
+        path = str(item["file"]).removeprefix("./")
+        if patchless_files and path in patchless_files:
+            continue
         issues.append({
-            "file": path[2:] if path.startswith("./") else path,
+            "file": path,
             "line": line,
             "severity": severity,
             "category": category if category in CATEGORIES else "correctness",

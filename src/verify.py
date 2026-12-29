@@ -760,13 +760,14 @@ def _finish_code_axis(cfg: dict, workspace: Path, session_dir: Path,
     """
     code_tasks = [task for task, _, _ in results if task["axis"] == "code"]
     code_parts = [part for task, part, _ in results if task["axis"] == "code"]
-    issues = code_review.normalize_issues(
-        [i for part in code_parts if part for i in part["code"]])
     meta = {"shards": len(code_parts),
             "failed_shards": sum(1 for part in code_parts if part is None),
             "verify": "skipped",
             "patchless_files": sorted(name for task in code_tasks
                                       for name in task.get("patchless", []))}
+    issues = code_review.normalize_issues(
+        [i for part in code_parts if part for i in part["code"]],
+        patchless_files=set(meta["patchless_files"]))
     verdicts = None
     to_check = code_review.needs_verification(issues)
     if to_check:

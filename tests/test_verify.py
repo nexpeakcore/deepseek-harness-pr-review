@@ -457,10 +457,14 @@ def test_a_file_github_would_not_diff_is_recorded_not_reviewed(tmp_path):
          "deletions": 3, "patch": ""},
         {"filename": "logo.png", "status": "modified", "additions": 0,
          "deletions": 0, "patch": ""}]}
-    payloads = {**PAYLOADS, "code": {"code": [], "unresolved_questions": []}}
+    issue = {**PAYLOADS["code"]["code"][0], "file": "./big.py"}
+    payloads = {**PAYLOADS, "code": {"code": [issue], "unresolved_questions": []}}
     findings = run_verify({"model": "m"}, ws, sd, snap, _claims(1),
                           runner=_fake_runner(payloads))
     assert findings["code_meta"]["patchless_files"] == ["big.py"]
+    assert findings["code_meta"]["verify"] == "skipped"
+    assert findings["code"] == []
+    assert findings["code_rejected"] == []
     assert code_verdict_label(findings) == "Code: no issues found (partial)"
 
 
