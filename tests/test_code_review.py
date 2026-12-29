@@ -96,6 +96,13 @@ def test_normalize_issues_numbers_across_shards_and_drops_junk():
     assert issues[1]["line"] == 0
 
 
+def test_normalize_issues_skips_patchless_paths_before_numbering():
+    issues = normalize_issues([
+        _issue(file="big.py"), _issue(file="./big.py"), _issue(file="src/big.py"),
+    ], patchless_files={"big.py"})
+    assert [(i["id"], i["file"]) for i in issues] == [("K1", "src/big.py")]
+
+
 def test_apply_verdicts_moves_rejected_out_with_the_reason():
     issues = normalize_issues([_issue(), _issue(severity="BLOCKER", title="race"),
                                _issue(severity="MINOR", title="leak"),
